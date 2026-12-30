@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """光遇每日播报（国服）
-数据源（按优先级自动兜底）：
+数据来源（主源 2 个 + 兜底）：
   1. skydaily.nankki.com  —— 每日任务 + 分段步骤 + 任务配图
      数据取自游戏内「小精灵」官方图文（版权归原权利人）；接口文档
      https://skydaily.nankki.com/api.html
      开源项目：https://github.com/GuNanOvO/skydaily (MIT) —— 感谢作者 GuNanOvO
-  2. 游侠手游专题页        —— 当日季蜡 4 个点位文字 + 4 张点位图（合并成一张）
-     https://app.ali213.net/zt/skygy/
-  3. 网易大神（今天游离翻车了吗）—— 当日大蜡地图（支持多地图）
-  4. 好游快爆（旧源）      —— 以上都缺时的兜底
+  2. 网易大神（今天游离翻车了吗）当日帖 —— 季蜡图 + 季蜡地图 + 大蜡地图（多地图/周末也有）
+  兜底 1. 游侠手游专题页 https://app.ali213.net/zt/skygy/ —— 季蜡 4 张点位图（拼成一张）+ 任务页
+     注意：游侠周末不更新
+  兜底 2. 好游快爆（旧源）      —— 2026-12-29 起停更，仅最后兜底
 """
 import os
 import re
@@ -221,7 +221,8 @@ def yx_big_map(url):
 
 
 # ---------------------------------------------------------------- 3. 网易大神
-def ds_big_maps(today):
+def ds_post(today):
+    """大神用户「今天游离翻车了吗」当日帖：季蜡地图+季蜡图、大蜡地图（支持多张图）。"""
     feed = http_get(DS_USER, ua=UA_MB)
     ids = re.findall(r'/article/([0-9a-f]{24})/', feed)[:3]
     keys = ["%d.%d每日任务" % (today.month, today.day),
@@ -233,11 +234,27 @@ def ds_big_maps(today):
         if not any(k in title for k in keys):
             continue
         txt = strip_html(html)
-        m = re.search(r"『今日大蜡烛位置』(.+?)『", txt)
-        if not m:
-            continue
-        return [x.strip() for x in re.split(r"[、,，/\s]+", m.group(1)) if x.strip()]
-    return []
+        m_big = re.search(r"『今日大蜡烛位置』(.+?)『", txt)
+        m_sea = re.search(r"『今日季节蜡烛位置』(.+?)『", txt)
+        big_maps = ([x.strip() for x in re.split(r"[、,，/\s]+", m_big.group(1)) if x.strip()]
+                    if m_big else [])
+        season_map = m_sea.group(1).strip() if m_sea else ""
+        # 季蜡图：正文里「『今日季节蜡烛位置』」之后紧跟着的第一张 166.net 图片
+        season_img = ""
+        start = 0
+        while True:
+            i = html.find("『今日季节蜡烛位置』", start)
+            if i < 0:
+                break
+            chunk = html[i:i + 3000]
+            m_img = re.search(r'<img[^>]+src="([^"]+166\.net[^"]+)"', chunk)
+            if m_img:
+                season_img = m_img.group(1)
+                break
+            start = i + 1
+        return {"big_maps": big_maps, "season_map": season_map,
+                "season_img": season_img, "title": title}
+    return {}
 
 
 # ---------------------------------------------------------------- 4. 旧源兜底
@@ -333,46 +350,58 @@ def collect(download_images=True):
     except Exception as e:
         print("nankki 失败: %s" % e, file=sys.stderr)
 
-    yx = {}
+    # ---- 主源 B：网易大神当日帖（季蜡图 / 季蜡地图 / 大蜡地图，周末也有）
+    ds = {}
     try:
-        yx = yx_today_articles(today)
+        ds = ds_post(today)
     except Exception as e:
-        print("游侠专题页失败: %s" % e, file=sys.stderr)
+        print("大神帖失败: %s" % e, file=sys.stderr)
+
+    big_maps = list(ds.get("big_maps") or [])
+    if not season_map:
+        season_map = ds.get("season_map") or ""
 
     season_points, season_img_path = [], ""
-    if yx.get("season"):
+    if download_images and ds.get("season_img"):
+        p = os.path.join(IMG_DIR, "%s_季蜡.jpg" % stamp)
         try:
-            s = yx_season(yx["season"])
-            season_points = s["points"]
-            if not season_map and season_points:
-                joined = "".join(season_points)
-                for mp in ("晨岛", "云野", "雨林", "霞谷", "暮土", "禁阁"):
-                    if mp in joined:
-                        season_map = mp
-                        break
-            if download_images and s["images"]:
-                season_img_path = merge_vertical(
-                    s["images"], os.path.join(IMG_DIR, "%s_季蜡.jpg" % stamp))
+            if save_bytes(http_bytes(ds["season_img"]), p):
+                season_img_path = p
         except Exception as e:
-            print("游侠季蜡失败: %s" % e, file=sys.stderr)
+            print("大神季蜡图下载失败: %s" % e, file=sys.stderr)
 
-    big_maps = []
-    try:
-        big_maps = ds_big_maps(today)
-    except Exception as e:
-        print("大神大蜡失败: %s" % e, file=sys.stderr)
-    if not big_maps and yx.get("big"):
+    # ---- 兜底 1：游侠（只在主源缺东西时才抓，周末游侠不发）
+    yx = {}
+    if not tasks or not big_maps or not season_img_path or not season_map:
         try:
-            big_maps = yx_big_map(yx["big"])
+            yx = yx_today_articles(today)
         except Exception as e:
-            print("游侠大蜡失败: %s" % e, file=sys.stderr)
-
-    # 游侠任务页兜底
-    if not tasks and yx.get("tasks"):
-        try:
-            tasks = yx_tasks(yx["tasks"])
-        except Exception as e:
-            print("游侠任务失败: %s" % e, file=sys.stderr)
+            print("游侠专题页失败: %s" % e, file=sys.stderr)
+        if yx.get("season"):
+            try:
+                s = yx_season(yx["season"])
+                season_points = s["points"]
+                if not season_map and season_points:
+                    joined = "".join(season_points)
+                    for mp in ("晨岛", "云野", "雨林", "霞谷", "暮土", "禁阁"):
+                        if mp in joined:
+                            season_map = mp
+                            break
+                if download_images and not season_img_path and s["images"]:
+                    season_img_path = merge_vertical(
+                        s["images"], os.path.join(IMG_DIR, "%s_季蜡.jpg" % stamp))
+            except Exception as e:
+                print("游侠季蜡失败: %s" % e, file=sys.stderr)
+        if not big_maps and yx.get("big"):
+            try:
+                big_maps = yx_big_map(yx["big"])
+            except Exception as e:
+                print("游侠大蜡失败: %s" % e, file=sys.stderr)
+        if not tasks and yx.get("tasks"):
+            try:
+                tasks = yx_tasks(yx["tasks"])
+            except Exception as e:
+                print("游侠任务失败: %s" % e, file=sys.stderr)
 
     # 旧源（好游快爆）兜底
     if not tasks or not big_maps or not season_img_path or not season_map:
