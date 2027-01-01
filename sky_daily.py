@@ -48,14 +48,29 @@ NO_IMG_TASKS = [
 
 _PUNCT = re.compile(r"[\s\u3000，。、,.:：;；!！?？'\"“”‘’()（）\[\]【】·—\-]+")
 
+# 各数据源任务措辞不统一（水母上「回复/恢复」能量、烛「火/光」、玩家/朋友）：
+# 归一化时抹平这些差异，避免同名任务漏进 NO_IMG_TASKS 之外。
+_SYN = (("回复能量", "恢复能量"), ("回复", "恢复"), ("烛火", "烛光"))
+
 
 def norm_name(s):
-    return _PUNCT.sub("", s or "")
+    s = _PUNCT.sub("", s or "")
+    for a, b in _SYN:
+        s = s.replace(a, b)
+    return s
 
 
 def needs_image(name):
     n = norm_name(name)
-    return not any(norm_name(x) and norm_name(x) in n for x in NO_IMG_TASKS)
+    if any(norm_name(x) and norm_name(x) in n for x in NO_IMG_TASKS):
+        return False
+    # 兜底匹配：措辞变体（向一位玩家招手/做个动作、恢复能量、收集烛光、烧花/螃蟹等）
+    if n.startswith("向一位") and any(k in n for k in
+                                    ("招手", "鞠躬", "做个动作", "做动作", "击掌", "送礼")):
+        return False
+    if any(k in n for k in ("恢复能量", "烛光", "黑暗植物", "螃蟹", "冥龙", "遥鲲")):
+        return False
+    return True
 
 
 def http_get(url, ua=UA_PC, referer=None, timeout=30):
